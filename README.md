@@ -33,6 +33,11 @@ Students watch lessons at `/courses/<id>/lessons/<lessonId>` (seeking, the "Comp
 resume from where they stopped), see their progress in My courses and keep Favorites. The like
 and enrollment counters on a course page update live over WebSocket for signed-in users.
 
+The Assistant page (`/assistant`, signed-in users) recommends courses, searches by meaning and
+answers questions from the catalog. By default `AI_MODE=mock`: no key, no network, the same
+answers every time. To use OpenAI, put `AI_MODE=live` and your `OPENAI_API_KEY` in `.env`
+(never in git) and restart; the vectors are rebuilt at start (`python reindex.py`).
+
 Administrator pages: http://localhost:3000/admin/courses (courses) and, from there, the lessons
 of each course with video upload (MP4 or WebM, up to `MAX_VIDEO_MB`, 50 MB by default).
 

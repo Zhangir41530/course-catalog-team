@@ -15,6 +15,7 @@ export async function SiteHeader() {
           { href: "/favorites", label: "Favorites" },
         ]
       : []),
+    ...(user ? [{ href: "/assistant", label: "Assistant" }] : []),
     ...(user?.role === "admin" ? [{ href: "/admin/courses", label: "Admin" }] : []),
   ];
 
