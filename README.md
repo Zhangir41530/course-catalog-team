@@ -1,12 +1,12 @@
 # Studium: course catalog
 
-![CI](https://github.com/OWNER/REPO/actions/workflows/ci.yml/badge.svg)
+![CI](https://github.com/Zhangir41530/course-catalog-team/actions/workflows/ci.yml/badge.svg)
 
 Studium is a catalog of video courses. A guest browses courses, a student registers, enrolls and
 follows the lessons, an administrator manages the catalog. Frontend: Next.js 16; backend: FastAPI
 with REST and GraphQL; database: PostgreSQL 18.
 
-> Replace `OWNER/REPO` in the badge above with your GitHub user and repository name.
+> Replace `Zhangir41530/course-catalog-team` in the badge above with your GitHub user and repository name.
 
 ## Start (three commands)
 
