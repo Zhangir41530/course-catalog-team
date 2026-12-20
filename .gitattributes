@@ -1,0 +1,7 @@
+# Keep Unix line endings in the repository, so start.sh works inside Linux containers
+# even when the code is edited on Windows.
+* text=auto eol=lf
+*.sh text eol=lf
+*.png binary
+*.mp4 binary
+*.webm binary
