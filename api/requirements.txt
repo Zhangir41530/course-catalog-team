@@ -10,3 +10,4 @@ psycopg[binary]==3.3.10
 PyJWT==2.15.1
 pwdlib[argon2]==0.4.2
 python-multipart==0.0.37
+websockets==17.4
