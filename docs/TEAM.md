@@ -1,9 +1,8 @@
 # Team
 
-| Member | Role | Requirements closed (with pull request links) |
-| --- | --- | --- |
-| _Name 1_ | Frontend | FR-01, FR-02, FR-04, SEC-05–07 … |
-| _Name 2_ | Backend | API-01, API-02, API-04, SEC-01, SEC-09 … |
-| _Name 3_ | Data and Security / DevOps | FR-03, SEC-02, SEC-03, SEC-08, SEC-10, QA-01–04 … |
+| Member | GitHub | Role | Requirements closed (pull requests) |
+| --- | --- | --- | --- |
+| Zhangir Nurazbayev | Zhangir41530 | Backend, Data and Security, DevOps | #1 backend: API-01, API-02, API-04, SEC-01–03, SEC-09, SEC-12, SEC-14, VID-01–03, FR-03, FR-07, FR-08; #3 DEP-01–04, QA-01–05, DOC-01, DOC-02 |
+| Yerkozha Nurtalap | Yerkozha31 | Frontend | #2 frontend: FR-01–04, FR-06, FR-07, SEC-05–07, VID-06, UI-01, UI-02, UI-04; #4 team docs |
 
-In a team of three, the "Data and Security" role is shared between Backend and Frontend.
+The team has two members (the specification expects 3–4); roles are shared as above.
