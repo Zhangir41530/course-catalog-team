@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  api-lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install ruff==0.17.8
+      - run: ruff check api
+
+  web:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run build
+
+  stack:
+    runs-on: ubuntu-24.04
+    needs: [api-lint, web]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create .env with a fresh secret
+        run: |
+          cp .env.example .env
+          sed -i "s|^SECRET_KEY=.*|SECRET_KEY=$(python3 -c 'import secrets; print(secrets.token_urlsafe(48))')|" .env
+          sed -i "s|^MAX_VIDEO_MB=.*|MAX_VIDEO_MB=2|" .env
+      - name: Start the stack
+        run: docker compose up --build --wait
+      - name: Migrations match the models
+        run: docker compose exec -T api alembic check
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install httpx==0.29.0 websockets==17.4
+      - name: check_all.py
+        run: MAX_VIDEO_MB=2 python check_all.py
+      - name: Logs on failure
+        if: failure()
+        run: docker compose logs --no-color

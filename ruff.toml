@@ -1,0 +1,6 @@
+# check_all.py in the root uses the same style as the API
+line-length = 120
+target-version = "py313"
+
+[lint]
+select = ["E", "F", "W", "I", "B", "UP", "ASYNC", "RUF"]
