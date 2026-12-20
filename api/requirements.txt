@@ -11,3 +11,5 @@ PyJWT==2.15.1
 pwdlib[argon2]==0.4.2
 python-multipart==0.0.37
 websockets==17.4
+openai==3.74.1
+pgvector==0.5.1

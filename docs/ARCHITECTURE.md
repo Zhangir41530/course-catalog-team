@@ -11,6 +11,7 @@ flowchart LR
     W -- "video: Range passed through, streamed" --> A
     A -- SQLAlchemy 2 + psycopg 3 --> D[(PostgreSQL 18)]
     A -- MP4 / WebM files --> V[(volume videos)]
+    A -- "AI_MODE=live: chat + embeddings (20 s timeout)" --> O[OpenAI API]
 ```
 
 The JWT lives only in an httpOnly cookie that the Next.js server reads. The browser talks to
@@ -30,6 +31,7 @@ erDiagram
     courses ||--o{ favorites : "starred in"
     students ||--o{ lesson_positions : "stopped at"
     lessons ||--o{ lesson_positions : "resumed in"
+    courses ||--o| course_embeddings : "has a vector"
     students { int id PK; string name; string email UK }
     users { int id PK; string email UK; string password_hash; string role; int student_id FK,UK }
     courses { string id PK "slug"; string title; text description; int credits; string level; bool is_elective; int likes }
@@ -38,6 +40,7 @@ erDiagram
     lesson_progress { int student_id PK,FK; int lesson_id PK,FK; timestamptz completed_at }
     favorites { int student_id PK,FK; string course_id PK,FK; timestamptz created_at }
     lesson_positions { int student_id PK,FK; int lesson_id PK,FK; int position_seconds; timestamptz updated_at }
+    course_embeddings { string course_id PK,FK; string model; string content_hash; vector embedding; timestamptz updated_at }
 ```
 
 Constraints live in the database (API-06): `CHECK` on level, credits, slug, title length,
@@ -70,6 +73,7 @@ come from the naming convention in `api/app/db.py`, for example `courses_pkey`,
 | POST /ws/ticket, GET /ws (WebSocket) | signed-in (ticket, Origin) |
 | PUT, DELETE /courses/{id}/favorite; GET /me/favorites | student, own list only (admin 403) |
 | PUT /lessons/{id}/position | as GET /lessons/{id}, students only (admin 403) |
+| POST /ai/recommend, POST /ai/ask, GET /search | signed-in; 10 requests a minute per user together (429) |
 | /graphql | per operation, see table 5.1 of the specification |
 
 Frontend Route Handlers: `PUT /api/lessons/{id}/video` (admin session, Origin must be
@@ -167,12 +171,52 @@ without a token (QA-03), and the rows above under each role.
     test every Range case ourselves); serving files from Next.js directly (it would need the volume
     and the permission rules twice).
 
+14. **Embeddings in PostgreSQL with pgvector, one row per course.** `course_embeddings`
+    (`course_id` primary key and foreign key `ON DELETE CASCADE`, `model`, `content_hash`,
+    `embedding vector`, `updated_at`). The vector is built from title, description and level;
+    `content_hash` is SHA-256 of that text and `model` is `"<model>:<EMBEDDING_DIMENSIONS>"`, so a
+    changed text, model or dimension makes the row outdated. `reindex.py` (run by `start.sh`)
+    fills what is missing or outdated; after `POST`/`PUT /courses` the router recomputes the one
+    course after the commit, and a failure is only logged (the course stays saved). Search is
+    one SQL query ordered by `embedding <=> :query` (cosine distance), score = 1 − distance. The
+    column has no fixed dimension so the same table works in mock and live; with a few dozen
+    courses no index is needed (an HNSW index needs a fixed dimension; with thousands of courses
+    we would fix it and add the index). Rejected: `real[]` with similarity in Python (every
+    search would read every vector); a separate vector database (one more service for 12 rows).
+15. **The search threshold `SEARCH_MIN_SCORE=0.2`.** Measured with `python search_probe.py` in
+    mock (the top scores for five queries):
+
+    | Query | Best course, score | Next, score |
+    | --- | --- | --- |
+    | build websites with react components | react-interfaces 0.375 | html-css-basics 0.129 |
+    | python web backend | python-for-web 0.333 | web-security 0.154 |
+    | machine learning neural networks | ml-intro 0.387 | sql-postgres 0.277 |
+    | javascript for beginners | javascript-core 0.426 | python-for-web 0.204 |
+    | cooking pasta recipes (not in the catalog) | 0.000 | 0.000 |
+
+    The right course scores 0.33–0.43, unrelated ones 0.13–0.15, a query about something we
+    do not teach 0. 0.2 keeps the right course and close neighbours and drops the noise.
+    Real embeddings give other numbers: with a key, run the same script in `AI_MODE=live` and
+    set the threshold from its output (not done yet: no key during development).
+16. **The model proposes, the server decides.** The system prompts are files
+    (`api/prompts/advisor.md`, `answer.md`); the user's text and the catalog go as separate
+    JSON user messages, as data. Only public course fields are sent (id, title, description,
+    credits, level). The answer must be a JSON object that passes a Pydantic schema; the server
+    also checks that every courseId is one it sent, with no repeats; enrolled courses are never
+    sent. An invalid answer gets one repeated request, then 502 `ai-bad-response`. For
+    `/ai/ask`, search picks up to 4 courses above the threshold; with none, the fixed answer
+    "There are no suitable courses in the catalog" is returned without calling the model, and
+    course ids the model names that were not found are dropped. Mock mode builds the "model
+    answer" as JSON text and runs it through the same checks. Timeout 20 s, one retry in the SDK,
+    600 completion tokens; any SDK error (network, 429, 5xx, a wrong key) is 503 `ai-unavailable`.
+    Logs hold the model, the time and the token counts, never the text. The 10-requests-a-minute
+    limit is in process memory, like the sign-in limit (decision 2).
+
 ## Known limitations (section 2 of the specification)
 
 No e-mail confirmation, password recovery or two-factor sign-in; no refresh tokens or
 revocation (a token lives 15 minutes and still works after sign-out until it expires); one user
 can like a course many times; one API instance only.
 
-## Still to write (later stages)
-
-How embeddings are stored and where the search threshold came from (stage 4).
+The search threshold is measured for mock only; with a real key it has to be measured again
+(decision 15). Live mode was checked only for its failure paths (no key, unreachable API: 503).

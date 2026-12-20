@@ -32,6 +32,17 @@ def _int(name: str, default: int, low: int, high: int) -> int:
     return value
 
 
+def _float(name: str, default: float, low: float, high: float) -> float:
+    raw = os.environ.get(name, "").strip() or str(default)
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise ConfigError(f"{name} must be a number, got {raw!r}") from exc
+    if not low <= value <= high:
+        raise ConfigError(f"{name} must be between {low} and {high}, got {value}")
+    return value
+
+
 def _bool(name: str, default: bool) -> bool:
     raw = os.environ.get(name, "").strip().lower()
     if not raw:
@@ -51,6 +62,13 @@ class Settings:
     admin_password: str
     video_dir: Path
     max_video_mb: int
+    ai_mode: str
+    openai_api_key: str
+    openai_base_url: str
+    openai_model: str
+    openai_embedding_model: str
+    embedding_dimensions: int
+    search_min_score: float
 
     @property
     def max_video_bytes(self) -> int:
@@ -70,6 +88,10 @@ def load_settings() -> Settings:
     if env not in {"development", "production"}:
         raise ConfigError("ENV must be 'development' or 'production'")
 
+    ai_mode = os.environ.get("AI_MODE", "mock").strip().lower() or "mock"
+    if ai_mode not in {"mock", "live"}:
+        raise ConfigError("AI_MODE must be 'mock' or 'live'")
+
     database_url = _required("DATABASE_URL")
     # Always use the psycopg 3 driver, whatever scheme the platform gives us.
     for prefix in ("postgresql://", "postgres://"):
@@ -87,6 +109,14 @@ def load_settings() -> Settings:
         admin_password=os.environ.get("ADMIN_PASSWORD", ""),
         video_dir=Path(os.environ.get("VIDEO_DIR", "").strip() or "/data/videos"),
         max_video_mb=_int("MAX_VIDEO_MB", 50, 1, 2048),
+        # AI-01: live without a key still starts; the AI routes then answer 503
+        ai_mode=ai_mode,
+        openai_api_key=os.environ.get("OPENAI_API_KEY", "").strip(),
+        openai_base_url=os.environ.get("OPENAI_BASE_URL", "").strip(),
+        openai_model=os.environ.get("OPENAI_MODEL", "").strip() or "gpt-4.1-mini",
+        openai_embedding_model=os.environ.get("OPENAI_EMBEDDING_MODEL", "").strip() or "text-embedding-3-small",
+        embedding_dimensions=_int("EMBEDDING_DIMENSIONS", 256, 8, 3072),
+        search_min_score=_float("SEARCH_MIN_SCORE", 0.2, 0.0, 1.0),
     )
 
 

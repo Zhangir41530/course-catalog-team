@@ -80,7 +80,7 @@ python check_all.py
 Если PowerShell пишет, что запуск скриптов запрещён, выполните один раз
 `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` и повторите вторую строку.
 
-Последняя строка должна быть `239 of 239 as expected` (число растёт с каждым этапом).
+Последняя строка должна быть `347 of 347 as expected` (число растёт с каждым этапом).
 
 ## 6. Свой репозиторий на GitHub
 
@@ -125,15 +125,24 @@ git push -u origin backend-start
 
 ## 7. Как обновить проект до нового этапа
 
-1. Остановите стек: `docker compose down` (данные сохранятся).
-2. Распакуйте новый архив поверх папки `C:\projects\course-catalog-team` и согласитесь заменить
-   файлы. Ваши `.git` и `.env` останутся: их в архиве нет.
-3. Посмотрите, что изменилось: `git status`. Новые настройки, если они есть, видны в
-   `.env.example`: перенесите их в свой `.env`.
-4. Запустите: `docker compose up --build`. Новые миграции применятся сами.
-5. Проверьте: `python check_all.py`.
-6. Залейте изменения по частям через ветки и pull requests (шаг 6.5), например:
-   `api` (бэкенд), `web` (фронтенд), `check_all.py` и `docs` (проверки и документы).
+Распаковывайте архив **не** в папку проекта, а во временную, и копируйте оттуда: так `.git` и
+`.env` точно останутся на месте. Windows называет повторно скачанный архив
+`course-catalog-team (1).zip`, `(2)` и так далее: берите самый новый
+(`Get-ChildItem $HOME\Downloads\course-catalog-team*.zip`).
+
+```powershell
+docker compose down
+Remove-Item C:\temp-stage -Recurse -Force -ErrorAction SilentlyContinue
+Expand-Archive -LiteralPath "$HOME\Downloads\course-catalog-team (N).zip" -DestinationPath C:\temp-stage -Force
+Copy-Item -Path C:\temp-stage\course-catalog-team\* -Destination C:\projects\course-catalog-team\course-catalog-team -Recurse -Force
+git status
+docker compose up --build
+```
+
+Потом во втором терминале `python check_all.py`. Новые настройки, если они есть, видны в
+`.env.example`: перенесите их в свой `.env`. Изменения заливайте по частям через ветки и pull
+requests (шаг 6.5): `api` и `docs` от одного участника, `web`, `check_all.py` и `README.md` от
+другого.
 
 ## 8. Важно по правилам ТЗ
 

@@ -2,7 +2,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Query, Response
 
-from app import services
+from app import assistant, services
 from app.deps import AdminOnly, Db, SignedIn
 from app.routers.pagination import Paging
 from app.schemas import (
@@ -73,7 +73,9 @@ async def like_course(course_id: str, actor: SignedIn, db: Db) -> dict:
     responses=problem_responses(401, 403, 409, 422),
 )
 async def create_course(body: CourseCreate, actor: AdminOnly, db: Db) -> dict:
-    return await services.create_course(db, actor, body.model_dump())
+    course = await services.create_course(db, actor, body.model_dump())
+    await assistant.refresh_course_quietly(db, course["id"])  # AI-05, after the commit
+    return course
 
 
 @router.put(
@@ -83,7 +85,9 @@ async def create_course(body: CourseCreate, actor: AdminOnly, db: Db) -> dict:
     responses=problem_responses(401, 403, 404, 422),
 )
 async def update_course(course_id: str, body: CourseUpdate, actor: AdminOnly, db: Db) -> dict:
-    return await services.update_course(db, actor, course_id, body.model_dump())
+    course = await services.update_course(db, actor, course_id, body.model_dump())
+    await assistant.refresh_course_quietly(db, course_id)  # AI-05, after the commit
+    return course
 
 
 @router.delete(

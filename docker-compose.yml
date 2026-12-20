@@ -36,10 +36,11 @@ services:
       MAX_VIDEO_MB: ${MAX_VIDEO_MB:-50}
       AI_MODE: ${AI_MODE:-mock}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
       OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4.1-mini}
       OPENAI_EMBEDDING_MODEL: ${OPENAI_EMBEDDING_MODEL:-text-embedding-3-small}
       EMBEDDING_DIMENSIONS: ${EMBEDDING_DIMENSIONS:-256}
-      SEARCH_MIN_SCORE: ${SEARCH_MIN_SCORE:-0.3}
+      SEARCH_MIN_SCORE: ${SEARCH_MIN_SCORE:-0.2}
     volumes:
       - videos:/data/videos
     ports:

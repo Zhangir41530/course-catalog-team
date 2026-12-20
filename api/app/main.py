@@ -10,7 +10,7 @@ from app.config import settings
 from app.gql.schema import graphql_router
 from app.middleware import SqlQueryCounterMiddleware
 from app.problems import install_problem_handlers
-from app.routers import auth, courses, features, health, lessons, realtime, students
+from app.routers import ai, auth, courses, features, health, lessons, realtime, students
 
 logging.basicConfig(
     stream=sys.stdout,
@@ -50,4 +50,5 @@ app.include_router(students.router)
 app.include_router(lessons.router)
 app.include_router(realtime.router)
 app.include_router(features.router)
+app.include_router(ai.router)
 app.include_router(graphql_router, prefix="/graphql", tags=["graphql"])

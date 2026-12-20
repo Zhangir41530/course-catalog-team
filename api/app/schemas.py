@@ -241,7 +241,8 @@ _ERROR_TEXT = {
     415: "The file type is not supported",
     416: "The requested range is outside the file",
     429: "Too many requests (see Retry-After)",
-    503: "The database is unavailable",
+    502: "The AI gave an answer that failed validation twice (ai-bad-response)",
+    503: "The database or the AI service is unavailable",
 }
 
 
@@ -255,3 +256,39 @@ def problem_responses(*codes: int) -> dict[int | str, dict[str, Any]]:
         }
         for code in codes
     }
+
+
+# ---------------------------------------------------------------- AI (stage 4)
+
+
+class RecommendIn(InputModel):
+    interests: Annotated[str, StringConstraints(min_length=3, max_length=500)]
+
+
+class AskIn(InputModel):
+    question: Annotated[str, StringConstraints(min_length=3, max_length=500)]
+
+
+class RecommendationOut(ApiModel):
+    course_id: str
+    title: str
+    reason: str
+
+
+class RecommendOut(ApiModel):
+    recommendations: list[RecommendationOut]
+    mode: Literal["mock", "live"]
+    model: str
+
+
+class SearchHit(ApiModel):
+    course_id: str
+    title: str
+    score: float
+
+
+class AskOut(ApiModel):
+    answer: str
+    sources: list[SearchHit]
+    mode: Literal["mock", "live"]
+    model: str | None = Field(description="null when no course matched and the model was not called")
