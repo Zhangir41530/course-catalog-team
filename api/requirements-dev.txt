@@ -1,0 +1,5 @@
+-r requirements.txt
+ruff==0.17.8
+pip-audit==2.10.1
+httpx==0.29.0
+websockets==17.4

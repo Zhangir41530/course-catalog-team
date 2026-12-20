@@ -1,0 +1,16 @@
+[project]
+name = "studium-api"
+version = "1.0.0"
+requires-python = ">=3.13"
+
+[tool.ruff]
+line-length = 120
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "ASYNC", "RUF"]
+# S101 asserts are not used; S105/S106: demo passwords in seed.py are documented on purpose
+ignore = ["S105", "S106", "RUF012"]
+
+[tool.ruff.lint.per-file-ignores]
+"alembic/versions/*" = ["E501"]
