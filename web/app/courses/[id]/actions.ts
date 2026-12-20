@@ -59,3 +59,18 @@ export async function cancelEnrollment(
   revalidatePath("/my-courses");
   return { ok: true, enrolledCount: await enrolledCount(courseId) };
 }
+
+/** Extra feature "Favorites": PUT adds, DELETE removes (students only). */
+export async function setFavorite(courseId: string, on: boolean): Promise<ActionResult<{ favorite: boolean }>> {
+  const token = await requireToken(`/courses/${courseId}`);
+  const res = await api<void>(`/courses/${encodeURIComponent(courseId)}/favorite`, {
+    method: on ? "PUT" : "DELETE",
+    token,
+  });
+  if (!res.ok && !(res.status === 404 && !on)) {
+    if (res.status === 401) expired(courseId);
+    return { ok: false, error: res.problem.detail };
+  }
+  revalidatePath("/favorites");
+  return { ok: true, favorite: on };
+}

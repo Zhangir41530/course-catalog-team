@@ -6,8 +6,6 @@ Studium is a catalog of video courses. A guest browses courses, a student regist
 follows the lessons, an administrator manages the catalog. Frontend: Next.js 16; backend: FastAPI
 with REST and GraphQL; database: PostgreSQL 18.
 
-> Replace `Zhangir41530/course-catalog-team` in the badge above with your GitHub user and repository name.
-
 ## Start (three commands)
 
 ```bash
@@ -30,6 +28,10 @@ Migrations and demo data are applied by themselves on the first start.
 
 Stop: `docker compose down` (the database and the videos stay). Start from a clean database and
 a video folder with only the demo clips: `docker compose down -v`.
+
+Students watch lessons at `/courses/<id>/lessons/<lessonId>` (seeking, the "Completed" toggle,
+resume from where they stopped), see their progress in My courses and keep Favorites. The like
+and enrollment counters on a course page update live over WebSocket for signed-in users.
 
 Administrator pages: http://localhost:3000/admin/courses (courses) and, from there, the lessons
 of each course with video upload (MP4 or WebM, up to `MAX_VIDEO_MB`, 50 MB by default).

@@ -6,6 +6,7 @@ import { RowsSkeleton } from "@/components/Skeletons";
 import { Button } from "@/components/ui/button";
 import { LevelBadge } from "@/components/LevelBadge";
 import { CancelEnrollmentButton } from "@/components/CancelEnrollmentButton";
+import { ProgressBar } from "@/components/ProgressBar";
 import { verifySession } from "@/lib/dal";
 import { GraphQLRequestError, gql } from "@/lib/graphql";
 import type { Level } from "@/lib/types";
@@ -23,6 +24,7 @@ const MY_COURSES = /* GraphQL */ `
           id
           createdAt
           course { id title level credits }
+          progress { completedLessons totalLessons percent nextLessonId }
         }
       }
     }
@@ -37,6 +39,7 @@ type Data = {
         id: string;
         createdAt: string;
         course: { id: string; title: string; level: Level; credits: number } | null;
+        progress: { completedLessons: number; totalLessons: number; percent: number; nextLessonId: string | null };
       }[];
     } | null;
   };
@@ -95,7 +98,7 @@ async function MyCourses({ token }: { token: string }) {
         </div>
       ) : (
         <ul className="flex flex-col gap-3">
-          {student.enrollments.map(({ id, createdAt, course }) =>
+          {student.enrollments.map(({ id, createdAt, course, progress }) =>
             course ? (
               <li key={id} className="flex flex-wrap items-center gap-4 rounded-xl border bg-card p-5">
                 <div className="flex min-w-0 flex-1 flex-col gap-1">
@@ -107,8 +110,27 @@ async function MyCourses({ token }: { token: string }) {
                     <span>{course.credits} credits</span>
                     <span>· enrolled {dateFormat.format(new Date(createdAt))}</span>
                   </div>
+                  {progress.totalLessons > 0 ? (
+                    <div className="mt-2 flex flex-col gap-1">
+                      <span className="text-xs text-muted-foreground">
+                        {progress.completedLessons} of {progress.totalLessons} lessons
+                      </span>
+                      <ProgressBar percent={progress.percent} label={`Progress in ${course.title}`} />
+                    </div>
+                  ) : (
+                    <span className="text-xs text-muted-foreground">No video lessons yet</span>
+                  )}
                 </div>
-                <CancelEnrollmentButton enrollmentId={Number(id)} courseId={course.id} />
+                <div className="flex flex-wrap items-center gap-2">
+                  {progress.nextLessonId && (
+                    <Button asChild size="sm">
+                      <Link href={`/courses/${course.id}/lessons/${progress.nextLessonId}`}>
+                        {progress.completedLessons ? "Continue" : "Start"}
+                      </Link>
+                    </Button>
+                  )}
+                  <CancelEnrollmentButton enrollmentId={Number(id)} courseId={course.id} />
+                </div>
               </li>
             ) : null,
           )}

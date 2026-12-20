@@ -2,7 +2,10 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Suspense } from "react";
-import { ArrowLeft, Clock, Eye, Lock, PlayCircle } from "lucide-react";
+import { ArrowLeft, CheckCircle2, Clock, Eye, Lock, PlayCircle } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { FavoriteButton } from "@/components/FavoriteButton";
+import { ProgressBar } from "@/components/ProgressBar";
 import { Badge } from "@/components/ui/badge";
 import { LevelBadge } from "@/components/LevelBadge";
 import { CourseActions } from "@/components/CourseActions";
@@ -10,7 +13,14 @@ import { RowsSkeleton } from "@/components/Skeletons";
 import { api } from "@/lib/api";
 import { getOptionalUser } from "@/lib/dal";
 import { readSession } from "@/lib/session";
-import { formatClock, formatDuration, type Course, type EnrollmentWithCourse, type LessonPublic } from "@/lib/types";
+import {
+  formatClock,
+  formatDuration,
+  type Course,
+  type CourseProgress,
+  type EnrollmentWithCourse,
+  type LessonPublic,
+} from "@/lib/types";
 
 type Props = { params: Promise<{ id: string }> };
 
@@ -38,12 +48,25 @@ async function CourseBody({ course }: { course: Course }) {
   const lessons = lessonsRes.data;
 
   let enrollmentId: number | null = null;
+  let progress: CourseProgress | null = null;
+  let favorite = false;
   if (user?.studentId) {
     const token = await readSession();
-    const mine = await api<EnrollmentWithCourse[]>(`/students/${user.studentId}/enrollments`, { token });
+    const [mine, prog, favs] = await Promise.all([
+      api<EnrollmentWithCourse[]>(`/students/${user.studentId}/enrollments`, { token }),
+      api<CourseProgress>(`/courses/${encodeURIComponent(course.id)}/progress`, { token }),
+      api<Course[]>("/me/favorites", { token }),
+    ]);
     if (mine.ok) enrollmentId = mine.data.find((e) => e.courseId === course.id)?.id ?? null;
+    if (prog.ok) progress = prog.data;
+    if (favs.ok) favorite = favs.data.some((c) => c.id === course.id);
   }
   const canWatchAll = user?.role === "admin" || enrollmentId !== null;
+  const done = new Set(progress?.completedLessonIds ?? []);
+  const first = lessons[0];
+  // "Start" before the first mark, "Continue" after it; when all are done, back to the first
+  const startId = progress?.nextLessonId ?? first?.id;
+  const startLabel = !progress?.completedLessons ? "Start" : progress.nextLessonId ? "Continue" : "Watch again";
 
   return (
     <div className="grid gap-8 lg:grid-cols-[1fr_20rem]">
@@ -54,6 +77,21 @@ async function CourseBody({ course }: { course: Course }) {
             {lessons.length} · {formatDuration(course.durationSeconds)}
           </span>
         </h2>
+        {enrollmentId !== null && progress && lessons.length > 0 && (
+          <div className="flex flex-wrap items-center gap-4 rounded-xl border bg-card p-4">
+            <div className="flex min-w-48 flex-1 flex-col gap-1">
+              <span className="text-sm text-muted-foreground">
+                {progress.completedLessons} of {progress.totalLessons} lessons completed
+              </span>
+              <ProgressBar percent={progress.percent} label="Course progress" />
+            </div>
+            {startId !== undefined && (
+              <Button asChild>
+                <Link href={`/courses/${course.id}/lessons/${startId}`}>{startLabel}</Link>
+              </Button>
+            )}
+          </div>
+        )}
         {lessons.length === 0 ? (
           <p className="rounded-xl border border-dashed p-5 text-sm text-muted-foreground">
             Video lessons for this course are being prepared.
@@ -62,18 +100,25 @@ async function CourseBody({ course }: { course: Course }) {
           <ol className="flex flex-col divide-y rounded-xl border bg-card">
             {lessons.map((l) => {
               const open = canWatchAll || l.isPreview;
+              const completed = done.has(l.id);
               return (
                 <li key={l.id} className="flex items-center gap-3 px-4 py-3">
                   <span className="w-6 text-sm text-muted-foreground">{l.position}</span>
-                  {open ? (
+                  {completed ? (
+                    <CheckCircle2 aria-hidden className="size-5 text-success" />
+                  ) : open ? (
                     <PlayCircle aria-hidden className="size-5 text-primary" />
                   ) : (
                     <Lock aria-hidden className="size-5 text-muted-foreground" />
                   )}
-                  <span className="flex-1 font-medium">
+                  <Link
+                    href={`/courses/${course.id}/lessons/${l.id}`}
+                    className="flex-1 font-medium hover:text-primary hover:underline"
+                  >
                     {l.title}
+                    {completed && <span className="sr-only"> (completed)</span>}
                     {!open && <span className="sr-only"> (enroll to watch)</span>}
-                  </span>
+                  </Link>
                   {l.isPreview && (
                     <Badge variant="accent">
                       <Eye aria-hidden className="size-3" /> Preview
@@ -90,6 +135,7 @@ async function CourseBody({ course }: { course: Course }) {
         )}
       </section>
 
+      <div className="flex flex-col gap-3">
       <CourseActions
         courseId={course.id}
         initialLikes={course.likes}
@@ -98,6 +144,8 @@ async function CourseBody({ course }: { course: Course }) {
         signedIn={user !== null}
         canEnroll={user === null || user.studentId !== null}
       />
+      {user?.studentId != null && <FavoriteButton courseId={course.id} initial={favorite} />}
+      </div>
     </div>
   );
 }
