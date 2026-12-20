@@ -11,10 +11,11 @@ from dataclasses import dataclass
 from typing import Any
 
 from sqlalchemy import Select, delete, func, select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import storage
+from app import realtime, storage
 from app.config import settings
 from app.deps import Actor
 from app.errors import (
@@ -27,7 +28,7 @@ from app.errors import (
     Unauthorized,
     UnsupportedType,
 )
-from app.models import Course, Enrollment, Lesson, Student, User
+from app.models import Course, Enrollment, Favorite, Lesson, LessonPosition, LessonProgress, Student, User
 from app.ratelimit import login_failures
 from app.security import create_access_token, hash_password, verify_password
 
@@ -178,6 +179,10 @@ def course_columns() -> tuple:
     return (Course, enrolled_count_column(), lessons_count_column(), duration_column())
 
 
+async def enrolled_count(db: AsyncSession, course_id: str) -> int:
+    return await db.scalar(select(func.count(Enrollment.id)).where(Enrollment.course_id == course_id)) or 0
+
+
 def course_view(course: Course, enrolled_count: int, lessons_count: int, duration: int) -> dict[str, Any]:
     return {
         "id": course.id,
@@ -234,6 +239,7 @@ async def like_course(db: AsyncSession, actor: Actor | None, course_id: str) -> 
         await db.rollback()
         raise NotFound("course-not-found", f"Course {course_id!r} does not exist")
     await db.commit()
+    await realtime.publish("course.liked", courseId=course_id, likes=likes)
     return {"id": course_id, "likes": likes}
 
 
@@ -259,6 +265,7 @@ async def update_course(db: AsyncSession, actor: Actor | None, course_id: str, d
     for key, value in data.items():
         setattr(course, key, value)
     await db.commit()
+    await realtime.publish("course.updated", courseId=course_id)
     return await get_course(db, course_id)
 
 
@@ -280,6 +287,7 @@ async def delete_course(db: AsyncSession, actor: Actor | None, course_id: str) -
         raise NotFound("course-not-found", f"Course {course_id!r} does not exist")
     for key in keys:  # only after the commit: a failed delete keeps the files
         storage.delete_file(key)
+    await realtime.publish("course.deleted", courseId=course_id)
 
 
 async def course_stats(db: AsyncSession) -> dict[str, Any]:
@@ -375,6 +383,7 @@ async def enroll(db: AsyncSession, actor: Actor | None, *, course_id: str, stude
         if name == "enrollments_student_id_course_id_key":
             raise Conflict("already-enrolled", "The student is already enrolled in this course") from None
         raise
+    await realtime.publish("enrollment.created", courseId=course_id, enrolled=await enrolled_count(db, course_id))
     return enrollment
 
 
@@ -387,6 +396,7 @@ async def cancel_enrollment(db: AsyncSession, actor: Actor | None, enrollment_id
     course_id = enrollment.course_id
     await db.delete(enrollment)
     await db.commit()
+    await realtime.publish("enrollment.deleted", courseId=course_id, enrolled=await enrolled_count(db, course_id))
     return course_id
 
 
@@ -478,6 +488,16 @@ async def get_lesson(db: AsyncSession, actor: Actor | None, lesson_id: int) -> d
     if not (actor and actor.is_admin):
         view.pop("video_type")
         view.pop("video_size")
+    if actor and actor.student_id is not None:
+        # only the owner's own position, never someone else's (FX "Resume")
+        view["position_seconds"] = (
+            await db.scalar(
+                select(LessonPosition.position_seconds).where(
+                    LessonPosition.student_id == actor.student_id, LessonPosition.lesson_id == lesson_id
+                )
+            )
+            or 0
+        )
     return view
 
 
@@ -558,3 +578,149 @@ async def upload_video(
     storage.delete_file(old_key)
     log.info("video uploaded lesson=%s type=%s size=%s user=%s", lesson_id, stored.type, stored.size, actor.user_id)
     return admin_lesson_view(lesson)
+
+
+# ---------------------------------------------------------------- video delivery
+
+
+async def video_for_viewing(db: AsyncSession, actor: Actor | None, lesson_id: int) -> Lesson:
+    """The same access as GET /lessons/{id}; then the file must exist (VID-04)."""
+    lesson = await lesson_for_viewing(db, actor, lesson_id)
+    if lesson.video_key is None:
+        raise NotFound("video-not-found", "This lesson has no video yet")
+    if not storage.path_for(lesson.video_key).is_file():
+        # the DB row is alive but the file is gone: a 404 and a log line, not a 500
+        log.error("video file missing on disk lesson=%s", lesson.id)
+        raise NotFound("video-not-found", "The video file is not available")
+    return lesson
+
+
+# ---------------------------------------------------------------- progress
+
+
+def progress_view(lessons: list[tuple[int, int]], done: set[int]) -> dict[str, Any]:
+    """lessons: (id, position) of the lessons WITH video, in order; done: completed ids."""
+    total = len(lessons)
+    completed_ids = [lesson_id for lesson_id, _ in lessons if lesson_id in done]
+    next_id = next((lesson_id for lesson_id, _ in lessons if lesson_id not in done), None)
+    return {
+        "completed_lesson_ids": completed_ids,
+        "completed_lessons": len(completed_ids),
+        "total_lessons": total,
+        "percent": (len(completed_ids) * 100) // total if total else 0,
+        "next_lesson_id": next_id,  # the first lesson not completed yet; null when all are done
+    }
+
+
+async def course_progress(db: AsyncSession, actor: Actor | None, course_id: str) -> dict[str, Any]:
+    actor = require_signed_in(actor)
+    await _course_exists(db, course_id)
+    if actor.student_id is None or not await is_enrolled(db, actor, course_id):
+        return {
+            "completed_lesson_ids": [],
+            "completed_lessons": 0,
+            "total_lessons": 0,
+            "percent": 0,
+            "next_lesson_id": None,
+        }
+    rows = (
+        await db.execute(
+            select(Lesson.id, Lesson.position, LessonProgress.student_id)
+            .outerjoin(
+                LessonProgress,
+                (LessonProgress.lesson_id == Lesson.id) & (LessonProgress.student_id == actor.student_id),
+            )
+            .where(Lesson.course_id == course_id, Lesson.video_key.is_not(None))
+            .order_by(*LESSON_ORDER)
+        )
+    ).all()
+    lessons = [(lesson_id, position) for lesson_id, position, _ in rows]
+    done = {lesson_id for lesson_id, _, student in rows if student is not None}
+    return progress_view(lessons, done)
+
+
+async def set_progress(db: AsyncSession, actor: Actor | None, lesson_id: int, completed: bool) -> dict[str, Any]:
+    """Only an enrolled student marks a lesson (admin and strangers get 403, VID-05)."""
+    actor = require_signed_in(actor)
+    lesson = await _visible_lesson(db, actor, lesson_id)
+    if lesson.video_key is None:  # a draft does not exist for marking, even for admin
+        raise NotFound("lesson-not-found", f"Lesson {lesson_id} does not exist")
+    if actor.is_admin or not await is_enrolled(db, actor, lesson.course_id):
+        raise Forbidden("Only a student enrolled in the course can mark lessons")
+    if completed:
+        # ON CONFLICT DO NOTHING: a repeated mark is not a duplicate and not a 500
+        await db.execute(
+            pg_insert(LessonProgress).values(student_id=actor.student_id, lesson_id=lesson_id).on_conflict_do_nothing()
+        )
+    else:
+        await db.execute(
+            delete(LessonProgress).where(
+                LessonProgress.student_id == actor.student_id, LessonProgress.lesson_id == lesson_id
+            )
+        )
+    await db.commit()
+    return await course_progress(db, actor, lesson.course_id)
+
+
+# ---------------------------------------------------------------- extra feature: favorites
+
+
+def _student_only(actor: Actor | None) -> Actor:
+    actor = require_signed_in(actor)
+    if actor.student_id is None:
+        raise Forbidden("Only student accounts can do this")
+    return actor
+
+
+async def add_favorite(db: AsyncSession, actor: Actor | None, course_id: str) -> None:
+    actor = _student_only(actor)
+    await _course_exists(db, course_id)
+    await db.execute(
+        pg_insert(Favorite).values(student_id=actor.student_id, course_id=course_id).on_conflict_do_nothing()
+    )
+    await db.commit()
+
+
+async def remove_favorite(db: AsyncSession, actor: Actor | None, course_id: str) -> None:
+    actor = _student_only(actor)
+    result = await db.execute(
+        delete(Favorite).where(Favorite.student_id == actor.student_id, Favorite.course_id == course_id)
+    )
+    await db.commit()
+    if result.rowcount == 0:
+        raise NotFound("favorite-not-found", "This course is not in your favorites")
+
+
+async def my_favorites(db: AsyncSession, actor: Actor | None) -> list[dict[str, Any]]:
+    """Only the signed-in student's own list: there is no way to ask for someone else's."""
+    actor = require_signed_in(actor)
+    if actor.student_id is None:
+        return []
+    rows = (
+        await db.execute(
+            select(*course_columns())
+            .join(Favorite, Favorite.course_id == Course.id)
+            .where(Favorite.student_id == actor.student_id)
+            .order_by(Favorite.created_at.desc(), Course.id)
+        )
+    ).all()
+    return [course_view(*row) for row in rows]
+
+
+# ---------------------------------------------------------------- extra feature: resume position
+
+
+async def save_position(db: AsyncSession, actor: Actor | None, lesson_id: int, seconds: int) -> None:
+    """The player reports where it stopped; the same access as watching the lesson."""
+    actor = _student_only(actor)
+    lesson = await lesson_for_viewing(db, actor, lesson_id)
+    if seconds > lesson.duration_seconds:
+        raise Invalid("position-out-of-range", "The position is past the end of the lesson", "positionSeconds")
+    stmt = pg_insert(LessonPosition).values(student_id=actor.student_id, lesson_id=lesson_id, position_seconds=seconds)
+    await db.execute(
+        stmt.on_conflict_do_update(
+            index_elements=["student_id", "lesson_id"],
+            set_={"position_seconds": seconds, "updated_at": func.now()},
+        )
+    )
+    await db.commit()

@@ -1,6 +1,6 @@
 # Project proposal (stage 2)
 
-Team: Zhangir Nurazbayev, Yerkozha Nurtalap · Studium, a catalog of video courses.
+Team: Zhangir (Zhangir41530), Yerkozha (Yerkozha31) · Studium, a catalog of video courses.
 
 ## Extra features (FX-01)
 

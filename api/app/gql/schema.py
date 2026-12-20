@@ -196,6 +196,22 @@ class StudentType:
 
 
 @strawberry.type
+class NextLesson:
+    id: strawberry.ID
+    position: int
+    title: str
+
+
+@strawberry.type
+class ProgressType:
+    completed_lessons: int
+    total_lessons: int
+    percent: int
+    next_lesson_id: strawberry.ID | None
+    next_lesson: NextLesson | None
+
+
+@strawberry.type
 class EnrollmentType:
     id: strawberry.ID
     created_at: datetime
@@ -206,6 +222,19 @@ class EnrollmentType:
     async def course(self, info: Info) -> CourseType | None:
         view = await info.context.loaders.course.load(str(self.course_id))
         return CourseType.from_view(view) if view else None
+
+    @strawberry.field(description="Lessons completed, total, percent and the next lesson (owner, admin)")
+    async def progress(self, info: Info) -> ProgressType:
+        need_student_access(info, int(self.student_id))
+        view = await info.context.loaders.progress.load((int(self.student_id), str(self.course_id)))
+        nxt = view["next_lesson"]
+        return ProgressType(
+            completed_lessons=view["completed_lessons"],
+            total_lessons=view["total_lessons"],
+            percent=view["percent"],
+            next_lesson_id=strawberry.ID(str(view["next_lesson_id"])) if view["next_lesson_id"] else None,
+            next_lesson=NextLesson(id=strawberry.ID(str(nxt[0])), position=nxt[1], title=nxt[2]) if nxt else None,
+        )
 
     @strawberry.field
     async def student(self, info: Info) -> StudentType | None:

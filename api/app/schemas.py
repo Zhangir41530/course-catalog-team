@@ -170,6 +170,7 @@ class LessonDetail(LessonPublic):
     has_video: bool
     video_type: Literal["mp4", "webm"] | None = None
     video_size: int | None = None
+    position_seconds: int | None = Field(default=None, description="Where you stopped (students only)")
 
 
 LessonTitle = Annotated[str, Field(min_length=3, max_length=120)]
@@ -189,6 +190,22 @@ class LessonUpdate(LessonCreate):
 
 
 LessonList = list[LessonAdmin] | list[LessonPublic]
+
+
+class PositionIn(InputModel):
+    position_seconds: Annotated[int, Field(ge=0, le=21600)]
+
+
+class ProgressIn(InputModel):
+    completed: bool
+
+
+class ProgressOut(ApiModel):
+    completed_lesson_ids: list[int]
+    completed_lessons: int
+    total_lessons: int = Field(description="Lessons with a video")
+    percent: int = Field(ge=0, le=100)
+    next_lesson_id: int | None
 
 
 class LikeOut(ApiModel):

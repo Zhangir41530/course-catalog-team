@@ -150,3 +150,34 @@ class LessonProgress(Base):
     completed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     __table_args__ = (Index("ix_lesson_progress_lesson_id", "lesson_id"),)
+
+
+class Favorite(Base):
+    """Extra feature "Favorites": one row per (student, course)."""
+
+    __tablename__ = "favorites"
+
+    student_id: Mapped[int] = mapped_column(ForeignKey("students.id", ondelete="CASCADE"), primary_key=True)
+    course_id: Mapped[str] = mapped_column(ForeignKey("courses.id", ondelete="CASCADE"), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (Index("ix_favorites_course_id", "course_id"),)
+
+
+class LessonPosition(Base):
+    """Extra feature "Resume where you left off": the last second watched."""
+
+    __tablename__ = "lesson_positions"
+
+    student_id: Mapped[int] = mapped_column(ForeignKey("students.id", ondelete="CASCADE"), primary_key=True)
+    lesson_id: Mapped[int] = mapped_column(ForeignKey("lessons.id", ondelete="CASCADE"), primary_key=True)
+    position_seconds: Mapped[int] = mapped_column(Integer)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+    __table_args__ = (
+        # the upper bound (the lesson's duration) lives in another table: checked in services.py
+        CheckConstraint("position_seconds >= 0", name="position_not_negative"),
+        Index("ix_lesson_positions_lesson_id", "lesson_id"),
+    )

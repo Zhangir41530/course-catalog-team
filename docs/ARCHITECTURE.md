@@ -7,7 +7,10 @@ flowchart LR
     B[Browser] -- pages, Server Actions --> W[Next.js web :3000]
     B -- public reads: GET /courses (CORS) --> A[FastAPI api :8000]
     W -- REST / GraphQL with Authorization: Bearer --> A
+    B -- "WebSocket /ws?ticket=… (one-time ticket)" --> A
+    W -- "video: Range passed through, streamed" --> A
     A -- SQLAlchemy 2 + psycopg 3 --> D[(PostgreSQL 18)]
+    A -- MP4 / WebM files --> V[(volume videos)]
 ```
 
 The JWT lives only in an httpOnly cookie that the Next.js server reads. The browser talks to
@@ -23,12 +26,18 @@ erDiagram
     courses ||--o{ lessons : contains
     lessons ||--o{ lesson_progress : "completed by"
     students ||--o{ lesson_progress : completes
+    students ||--o{ favorites : stars
+    courses ||--o{ favorites : "starred in"
+    students ||--o{ lesson_positions : "stopped at"
+    lessons ||--o{ lesson_positions : "resumed in"
     students { int id PK; string name; string email UK }
     users { int id PK; string email UK; string password_hash; string role; int student_id FK,UK }
     courses { string id PK "slug"; string title; text description; int credits; string level; bool is_elective; int likes }
     enrollments { int id PK; int student_id FK; string course_id FK; timestamptz created_at }
     lessons { int id PK; string course_id FK; int position; string title; text description; int duration_seconds; bool is_preview; string video_key UK; string video_type; bigint video_size }
     lesson_progress { int student_id PK,FK; int lesson_id PK,FK; timestamptz completed_at }
+    favorites { int student_id PK,FK; string course_id PK,FK; timestamptz created_at }
+    lesson_positions { int student_id PK,FK; int lesson_id PK,FK; int position_seconds; timestamptz updated_at }
 ```
 
 Constraints live in the database (API-06): `CHECK` on level, credits, slug, title length,
@@ -55,11 +64,18 @@ come from the naming convention in `api/app/db.py`, for example `courses_pkey`,
 | POST /students, GET /enrollments | admin |
 | GET /courses/{id}/lessons | all (public fields; admin also sees drafts and file details) |
 | POST /courses/{id}/lessons, PUT/DELETE /lessons/{id}, PUT /lessons/{id}/video | admin |
-| GET /lessons/{id} | enrolled, admin; a preview: signed-in |
+| GET /lessons/{id}, GET /lessons/{id}/video | enrolled, admin; a preview: signed-in |
+| PUT /lessons/{id}/progress | enrolled (admin 403) |
+| GET /courses/{id}/progress | signed-in (own data; zeros without enrollment) |
+| POST /ws/ticket, GET /ws (WebSocket) | signed-in (ticket, Origin) |
+| PUT, DELETE /courses/{id}/favorite; GET /me/favorites | student, own list only (admin 403) |
+| PUT /lessons/{id}/position | as GET /lessons/{id}, students only (admin 403) |
 | /graphql | per operation, see table 5.1 of the specification |
 
-Frontend Route Handler: `PUT /api/lessons/{id}/video` (admin session, Origin must be
-`FRONTEND_ORIGIN`, otherwise 403; without a session 401, never a redirect).
+Frontend Route Handlers: `PUT /api/lessons/{id}/video` (admin session, Origin must be
+`FRONTEND_ORIGIN`, otherwise 403; without a session 401, never a redirect); `GET
+/api/lessons/{id}/video` (session required, 401 without it; Range passed on);
+`POST /api/ws-ticket` (Origin check, then `POST /ws/ticket` with the cookie's token).
 
 `check_all.py` checks every route of `/openapi.json` that is not in its `PUBLIC` list for 401
 without a token (QA-03), and the rows above under each role.
@@ -125,6 +141,32 @@ without a token (QA-03), and the rows above under each role.
     object that may be missing first (the course) and wrap the rest in `<Suspense>`, so
     `/courses/no-such-course` answers 404.
 
+11. **WebSocket: a one-time ticket, not the JWT in the address.** The browser cannot read the
+    httpOnly cookie, and browsers cannot set an Authorization header on a WebSocket. So
+    `/api/ws-ticket` (Route Handler) calls `POST /ws/ticket` with the token; the ticket is
+    `secrets.token_urlsafe(32)`, lives 30 s and is removed on first use. A JWT in the address would
+    end up in proxy and server logs and browser history, and would stay valid for 15 minutes.
+    The handshake's Origin must equal `FRONTEND_ORIGIN` (Cross-Site WebSocket Hijacking: cookies
+    are not involved, but the check stops a foreign page from using a leaked ticket). Rejected: the
+    JWT as `?token=`; a cookie on the API domain (it would need the API on the same site).
+12. **Broadcasting with one instance; what breaks with two.** The registry of connections is a
+    dict in the API process; events go out after `commit()`. With two instances a like handled by
+    instance A reaches only A's clients, and tickets issued by A are unknown to B. The fix:
+    `LISTEN/NOTIFY` in PostgreSQL (we already have it; `NOTIFY catalog, '{json}'` after commit, a
+    listener task in each instance forwards to its own clients) or Redis pub/sub; tickets go to a
+    shared table or Redis with a TTL. Rejected for now: section 2 allows one instance.
+13. **Video delivery: our own Range code, streamed in 64 KiB pieces.** `GET /lessons/{id}/video`
+    parses `bytes=a-b`, `a-` and `-n`; anything else or past the end is 416 with `Content-Range:
+    bytes */size`. Permissions are checked before the file is opened. The player's address is the
+    Next.js Route Handler `/api/lessons/{id}/video`: it adds the Bearer token, passes Range on and
+    returns the API's body as a stream with its status and headers, so seeking works and neither
+    the JWT nor the API address reaches the browser. Next.js limits do not apply to a streamed
+    response (they apply to Server Action bodies, 1 MB, and to bodies through `proxy.ts`, which
+    excludes `/api/*`). Files live in the named volume `videos`; with two instances they would need
+    shared storage (an object store or a network disk). Rejected: `FileResponse` (we wanted to
+    test every Range case ourselves); serving files from Next.js directly (it would need the volume
+    and the permission rules twice).
+
 ## Known limitations (section 2 of the specification)
 
 No e-mail confirmation, password recovery or two-factor sign-in; no refresh tokens or
@@ -133,5 +175,4 @@ can like a course many times; one API instance only.
 
 ## Still to write (later stages)
 
-How the WebSocket is authorized and what breaks with two instances; how embeddings are stored
-and where the search threshold came from; video delivery with Range (stage 3).
+How embeddings are stored and where the search threshold came from (stage 4).
