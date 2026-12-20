@@ -60,3 +60,15 @@ class TooLarge(ServiceError):
 
 class UnsupportedType(ServiceError):
     kind = "unsupported_type"
+
+
+class BadGateway(ServiceError):
+    """The AI answered, but not in the shape we asked for (502)."""
+
+    kind = "bad_gateway"
+
+
+class Unavailable(ServiceError):
+    """A service we depend on does not answer (503)."""
+
+    kind = "unavailable"

@@ -2,6 +2,7 @@
 
 from datetime import datetime
 
+from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     BigInteger,
     Boolean,
@@ -180,4 +181,23 @@ class LessonPosition(Base):
         # the upper bound (the lesson's duration) lives in another table: checked in services.py
         CheckConstraint("position_seconds >= 0", name="position_not_negative"),
         Index("ix_lesson_positions_lesson_id", "lesson_id"),
+    )
+
+
+class CourseEmbedding(Base):
+    """AI-05: one vector per course, built from title, description and level.
+
+    The column has no fixed dimension: EMBEDDING_DIMENSIONS decides it, and `model`
+    records "<model>:<dimensions>", so a change of model or dimension makes every
+    row outdated and reindex.py rebuilds it.
+    """
+
+    __tablename__ = "course_embeddings"
+
+    course_id: Mapped[str] = mapped_column(ForeignKey("courses.id", ondelete="CASCADE"), primary_key=True)
+    model: Mapped[str] = mapped_column(String(120))
+    content_hash: Mapped[str] = mapped_column(String(64))
+    embedding: Mapped[list[float]] = mapped_column(Vector())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )

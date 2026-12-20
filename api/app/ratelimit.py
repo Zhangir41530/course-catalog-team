@@ -46,3 +46,6 @@ class SlidingWindowLimiter:
 
 # SEC-03: at most 5 failed sign-ins per 15 minutes per e-mail
 login_failures = SlidingWindowLimiter(limit=5, window_seconds=15 * 60)
+
+# AI-04: at most 10 AI requests per minute per user (/ai/recommend, /ai/ask and /search together)
+ai_requests = SlidingWindowLimiter(limit=10, window_seconds=60)

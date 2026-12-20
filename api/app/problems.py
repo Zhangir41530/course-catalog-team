@@ -30,6 +30,8 @@ _KIND_STATUS = {
     "rate_limited": 429,
     "too_large": 413,
     "unsupported_type": 415,
+    "bad_gateway": 502,
+    "unavailable": 503,
 }
 
 
