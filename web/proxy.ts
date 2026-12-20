@@ -2,7 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { tokenExpired } from "@/lib/jwt-peek";
 
 const SESSION_COOKIE = "session";
-const PROTECTED = ["/my-courses", "/account", "/admin", "/assistant"];
+const PROTECTED = ["/my-courses", "/favorites", "/account", "/admin", "/assistant"];
 const GUEST_ONLY = ["/login", "/register"];
 
 function matches(pathname: string, prefixes: string[]) {

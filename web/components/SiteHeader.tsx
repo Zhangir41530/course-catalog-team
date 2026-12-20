@@ -9,7 +9,12 @@ export async function SiteHeader() {
   const links = [
     { href: "/courses", label: "Catalog" },
     { href: "/about", label: "About" },
-    ...(user?.role === "student" ? [{ href: "/my-courses", label: "My courses" }] : []),
+    ...(user?.role === "student"
+      ? [
+          { href: "/my-courses", label: "My courses" },
+          { href: "/favorites", label: "Favorites" },
+        ]
+      : []),
     ...(user?.role === "admin" ? [{ href: "/admin/courses", label: "Admin" }] : []),
   ];
 

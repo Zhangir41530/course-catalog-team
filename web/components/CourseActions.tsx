@@ -1,9 +1,10 @@
 "use client";
 
 import { useState, useTransition } from "react";
-import { Heart, Users } from "lucide-react";
+import { Heart, Users, Wifi, WifiOff } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cancelEnrollment, enroll, likeCourse } from "@/app/courses/[id]/actions";
+import { useLiveCourse, type LiveCounts } from "@/lib/use-live-course";
 
 type Props = {
   courseId: string;
@@ -26,6 +27,10 @@ export function CourseActions(props: Props) {
   const [notice, setNotice] = useState<string | null>(null);
   const [liking, startLike] = useTransition();
   const [saving, startSave] = useTransition();
+  const live = useLiveCourse(courseId, props.signedIn, (c: LiveCounts) => {
+    if (c.likes !== undefined) setLikes(c.likes);
+    if (c.enrolled !== undefined) setEnrolled(c.enrolled);
+  });
 
   function onLike() {
     setError(null);
@@ -64,6 +69,15 @@ export function CourseActions(props: Props) {
 
   return (
     <aside className="flex h-fit flex-col gap-5 rounded-xl border bg-card p-6 lg:sticky lg:top-24">
+      {live !== "off" && (
+        <p
+          aria-live="polite"
+          className={`flex items-center gap-1.5 text-xs font-medium ${live === "online" ? "text-success" : "text-muted-foreground"}`}
+        >
+          {live === "online" ? <Wifi aria-hidden className="size-3.5" /> : <WifiOff aria-hidden className="size-3.5" />}
+          {live === "online" ? "online" : live === "connecting" ? "connecting…" : "reconnecting…"}
+        </p>
+      )}
       <dl className="grid grid-cols-2 gap-3 text-center" aria-live="polite">
         <div className="rounded-lg bg-muted p-3">
           <dt className="flex items-center justify-center gap-1 text-xs text-muted-foreground">

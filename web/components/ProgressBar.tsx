@@ -1,0 +1,19 @@
+// A plain progress bar: no browser code needed, so it is a Server Component.
+export function ProgressBar({ percent, label }: { percent: number; label: string }) {
+  const value = Math.max(0, Math.min(100, Math.round(percent)));
+  return (
+    <div className="flex items-center gap-3">
+      <div
+        role="progressbar"
+        aria-label={label}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={value}
+        className="h-2.5 flex-1 overflow-hidden rounded-full bg-muted"
+      >
+        <div className="h-full rounded-full bg-primary transition-[width]" style={{ width: `${value}%` }} />
+      </div>
+      <span className="w-10 text-right text-sm font-semibold tabular-nums">{value}%</span>
+    </div>
+  );
+}

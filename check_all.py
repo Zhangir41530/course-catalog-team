@@ -17,9 +17,12 @@ import socket
 import sys
 import time
 from collections.abc import Callable
+from contextlib import ExitStack
 from typing import Any
 
 import httpx
+from websockets.exceptions import ConnectionClosed, InvalidStatus
+from websockets.sync.client import connect as ws_connect
 
 API = os.environ.get("API_URL", "http://localhost:8000").rstrip("/")
 WEB = os.environ.get("WEB_URL", "http://localhost:3000").rstrip("/")
@@ -29,6 +32,7 @@ ADMIN_PASSWORD = os.environ.get("CHECK_ADMIN_PASSWORD", "studium-admin-demo-pass
 PROBLEM = "application/problem+json"
 MAX_VIDEO_MB = int(os.environ.get("MAX_VIDEO_MB", "50"))  # the same value as the API (QA-04)
 EVIL = "https://evil.example"
+WS = os.environ.get("WS_URL", API.replace("http", "ws", 1) + "/ws")
 
 # QA-03: the routes that are open to everyone ("all" in table 5.1). Every other
 # route in /openapi.json must answer 401 to a request without a token.
@@ -771,7 +775,10 @@ def check_n_plus_one(admin: str) -> None:
     section("API-05: My courses in GraphQL without N+1")
     email, password, user = register("nplus")
     token = login(email, password)
-    query = "{ me { student { name enrollments { id createdAt course { id title level credits enrolledCount } } } } }"
+    query = (
+        "{ me { student { name enrollments { id createdAt course { id title level credits enrolledCount }"
+        " progress { completedLessons totalLessons percent nextLessonId nextLesson { id title } } } } } }"
+    )
     courses = [new_course(admin, f"n{i}") for i in range(5)]
     client.post("/enrollments", json={"courseId": courses[0]}, headers=auth(token))
     one = int(gql(query, token).headers.get("x-sql-queries", "99"))
@@ -781,6 +788,8 @@ def check_n_plus_one(admin: str) -> None:
     five = int(r.headers.get("x-sql-queries", "99"))
     got = len(r.json()["data"]["me"]["student"]["enrollments"])
     check("FR-05: the query returns all 5 enrollments", got == 5, got)
+    progress = r.json()["data"]["me"]["student"]["enrollments"][0].get("progress") or {}
+    check("FR-05: each enrollment has its progress", set(progress) >= {"percent", "totalLessons"}, progress)
     check("API-05: 1 and 5 enrollments take the same number of SQL queries", one == five, f"{one} vs {five}")
     check("API-05: My courses takes at most 6 SQL queries", five <= 6, five)
     # free the courses so the cleanup can delete them
@@ -1218,6 +1227,385 @@ def check_web_upload(admin_cookie: str, lesson_id: int) -> None:
     )
 
 
+# ---------------------------------------------------------------- stage 3: video, progress, real time
+
+
+SAMPLE = sample_mp4(4096)
+
+
+def video_course(admin: str, a: dict) -> tuple[str, dict]:
+    """A course with a paid lesson, a preview and a draft; student A is enrolled."""
+    course = new_course(admin, "watch")
+    made = {}
+    for name, extra in (("paid", {}), ("preview", {"isPreview": True}), ("draft", {})):
+        r = client.post(
+            f"/courses/{course}/lessons",
+            json={"title": f"Check {name} lesson", "durationSeconds": 120} | extra,
+            headers=auth(admin),
+        )
+        made[name] = r.json()["id"]
+    client.put(f"/lessons/{made['paid']}/video", content=SAMPLE, headers=auth(admin))
+    client.put(f"/lessons/{made['preview']}/video", content=sample_webm(), headers=auth(admin))
+    client.post("/enrollments", json={"courseId": course}, headers=auth(a["token"]))
+    return course, made
+
+
+def check_video_delivery(admin: str, a: dict, b: dict, course: str, lessons: dict) -> None:
+    section("VID-04: video delivery with Range")
+    paid = f"/lessons/{lessons['paid']}/video"
+    expect("a guest gets 401", client.get(paid), 401)
+    expect("a student without enrollment gets 403", client.get(paid, headers=auth(b["token"])), 403)
+    r = client.get(f"/lessons/{lessons['preview']}/video", headers=auth(b["token"]))
+    check(
+        "a preview is open to any signed-in user (200, video/webm)", r.status_code == 200, r.headers.get("content-type")
+    )
+    r = client.get(paid, headers=auth(a["token"]))
+    check("an enrolled student gets the whole file", r.status_code == 200 and r.content == SAMPLE, len(r.content))
+    check(
+        "headers: Accept-Ranges bytes, video/mp4, nosniff, Cache-Control private",
+        r.headers.get("accept-ranges") == "bytes"
+        and r.headers.get("content-type") == "video/mp4"
+        and r.headers.get("x-content-type-options") == "nosniff"
+        and "private" in r.headers.get("cache-control", ""),
+        dict((k, r.headers.get(k)) for k in ("accept-ranges", "content-type", "cache-control")),
+    )
+    r = client.get(paid, headers=auth(a["token"]) | {"Range": "bytes=0-9"})
+    check(
+        "Range bytes=0-9 gives 206 and exactly 10 bytes",
+        r.status_code == 206 and r.content == SAMPLE[:10] and r.headers.get("content-length") == "10",
+        f"{r.status_code} {len(r.content)} B",
+    )
+    check(
+        "Content-Range of the part is bytes 0-9/size",
+        r.headers.get("content-range") == f"bytes 0-9/{len(SAMPLE)}",
+        r.headers.get("content-range"),
+    )
+    r = client.get(paid, headers=auth(a["token"]) | {"Range": "bytes=4090-"})
+    check("Range bytes=a- gives the tail", r.status_code == 206 and r.content == SAMPLE[4090:], len(r.content))
+    r = client.get(paid, headers=auth(a["token"]) | {"Range": "bytes=-5"})
+    check("Range bytes=-n gives the last n bytes", r.status_code == 206 and r.content == SAMPLE[-5:], len(r.content))
+    r = client.get(paid, headers=auth(a["token"]) | {"Range": "bytes=99999-"})
+    check(
+        "a range beyond the file gives 416 with Content-Range bytes */size",
+        r.status_code == 416 and r.headers.get("content-range") == f"bytes */{len(SAMPLE)}",
+        f"{r.status_code} {r.headers.get('content-range')}",
+    )
+    expect(
+        "a lesson without a video gives 404 video-not-found for admin",
+        client.get(f"/lessons/{lessons['draft']}/video", headers=auth(admin)),
+        404,
+        "video-not-found",
+    )
+    expect(
+        "a draft is hidden from a student (404 lesson-not-found)",
+        client.get(f"/lessons/{lessons['draft']}/video", headers=auth(a["token"])),
+        404,
+        "lesson-not-found",
+    )
+
+
+def check_progress(admin: str, a: dict, b: dict, course: str, lessons: dict) -> None:
+    section("VID-05: progress")
+    ta = a["token"]
+    url = f"/lessons/{lessons['paid']}/progress"
+    r = client.put(url, json={"completed": True}, headers=auth(ta))
+    check(
+        "marking a lesson completed gives 200 and 50%", r.status_code == 200 and r.json().get("percent") == 50, short(r)
+    )
+    r = client.put(url, json={"completed": True}, headers=auth(ta))
+    check(
+        "a repeated mark is not a duplicate (still 50%)",
+        r.status_code == 200 and r.json().get("percent") == 50,
+        short(r),
+    )
+    r = client.get(f"/courses/{course}/progress", headers=auth(ta))
+    p = r.json()
+    check(
+        "GET progress: ids, counts and the next lesson",
+        p.get("completedLessonIds") == [lessons["paid"]]
+        and p.get("completedLessons") == 1
+        and p.get("totalLessons") == 2
+        and p.get("nextLessonId") == lessons["preview"],
+        p,
+    )
+    r = client.put(url, json={"completed": False}, headers=auth(ta))
+    check("removing the mark gives 0%", r.status_code == 200 and r.json().get("percent") == 0, short(r))
+    expect(
+        "a student without enrollment gets 403",
+        client.put(url, json={"completed": True}, headers=auth(b["token"])),
+        403,
+    )
+    expect("admin gets 403", client.put(url, json={"completed": True}, headers=auth(admin)), 403)
+    expect(
+        "a draft cannot be marked (404)",
+        client.put(f"/lessons/{lessons['draft']}/progress", json={"completed": True}, headers=auth(ta)),
+        404,
+        "lesson-not-found",
+    )
+    expect("a body without completed gives 422", client.put(url, json={}, headers=auth(ta)), 422)
+    r = client.get(f"/courses/{course}/progress", headers=auth(b["token"]))
+    check(
+        "a student without enrollment sees zeros", r.status_code == 200 and r.json().get("totalLessons") == 0, r.json()
+    )
+
+    # cancelling the enrollment keeps the marks; enrolling again brings them back
+    client.put(url, json={"completed": True}, headers=auth(ta))
+    mine = client.get(f"/students/{a['user']['studentId']}/enrollments", headers=auth(ta)).json()
+    enrollment = next(e["id"] for e in mine if e["courseId"] == course)
+    client.delete(f"/enrollments/{enrollment}", headers=auth(ta))
+    client.post("/enrollments", json={"courseId": course}, headers=auth(ta))
+    r = client.get(f"/courses/{course}/progress", headers=auth(ta))
+    check(
+        "cancelling an enrollment does not erase the progress", r.json().get("percent") == 50, r.json().get("percent")
+    )
+    extra = client.post(
+        f"/courses/{course}/lessons",
+        json={"title": "Check lesson to delete", "durationSeconds": 10},
+        headers=auth(admin),
+    ).json()["id"]
+    client.put(f"/lessons/{extra}/video", content=sample_mp4(), headers=auth(admin))
+    client.put(f"/lessons/{extra}/progress", json={"completed": True}, headers=auth(ta))
+    before = client.get(f"/courses/{course}/progress", headers=auth(ta)).json()
+    client.delete(f"/lessons/{extra}", headers=auth(admin))
+    after = client.get(f"/courses/{course}/progress", headers=auth(ta)).json()
+    check(
+        "deleting a lesson removes it from the count",
+        (before.get("totalLessons"), after.get("totalLessons"), after.get("completedLessons")) == (3, 2, 1),
+        f"{before.get('totalLessons')} -> {after.get('totalLessons')}",
+    )
+
+
+def ticket(token: str) -> str:
+    return client.post("/ws/ticket", headers=auth(token)).json()["ticket"]
+
+
+def ws_open(token: str, origin: str = ORIGIN):
+    return ws_connect(f"{WS}?ticket={ticket(token)}", origin=origin, open_timeout=5)
+
+
+def refused(url: str, origin: str = ORIGIN) -> str:
+    """'refused 403' or 'closed 4401' when the server rejects the connection, else 'accepted'."""
+    try:
+        with ws_connect(url, origin=origin, open_timeout=5) as conn:
+            try:
+                conn.recv(timeout=2)
+            except ConnectionClosed as exc:
+                return f"closed {exc.rcvd.code if exc.rcvd else '?'}"
+            except TimeoutError:
+                return "accepted"
+            return "accepted"
+    except InvalidStatus as exc:
+        return f"refused {exc.response.status_code}"
+
+
+def next_event(conn, kind: str, course: str, seconds: float = 2.0) -> tuple[dict | None, str]:
+    import json
+
+    deadline = time.monotonic() + seconds
+    while (left := deadline - time.monotonic()) > 0:
+        try:
+            raw = conn.recv(timeout=left)
+        except TimeoutError:
+            break
+        event = json.loads(raw)
+        if event.get("type") == kind and event.get("courseId") == course:
+            return event, raw
+    return None, ""
+
+
+def got_pong(conn) -> bool:
+    """Events may be queued before the reply, so skip them (they are not ours)."""
+    deadline = time.monotonic() + 2
+    while (left := deadline - time.monotonic()) > 0:
+        try:
+            if conn.recv(timeout=left) == '{"type":"pong"}':
+                return True
+        except TimeoutError:
+            break
+    return False
+
+
+def check_realtime(admin: str, a: dict, b: dict, course: str) -> None:
+    section("RT-01: events over WebSocket")
+    with ws_open(a["token"]) as first, ws_open(b["token"]) as second:
+        start = time.monotonic()
+        likes = client.post(f"/courses/{course}/like", headers=auth(admin)).json()["likes"]
+        event, raw = next_event(second, "course.liked", course)
+        took = time.monotonic() - start
+        check(
+            "a like through REST reaches the second client within 2 s",
+            event is not None and event.get("likes") == likes,
+            f"{event} in {took:.2f} s",
+        )
+        check(
+            "the event has no e-mail and no name",
+            event is not None and "@" not in raw and "name" not in raw and "email" not in raw,
+            raw[:100],
+        )
+        got, _ = next_event(first, "course.liked", course)
+        check("every connected client gets it", got is not None, got)
+        r = client.post("/enrollments", json={"courseId": course}, headers=auth(b["token"]))
+        event, raw = next_event(second, "enrollment.created", course)
+        check("enrollment.created carries courseId and enrolled", event is not None and "enrolled" in event, raw[:100])
+        check(
+            "enrollment.created has no student data",
+            event is not None and "@" not in raw and "student" not in raw,
+            raw[:80],
+        )
+        client.delete(f"/enrollments/{r.json()['id']}", headers=auth(b["token"]))
+        event, _ = next_event(second, "enrollment.deleted", course)
+        check("enrollment.deleted arrives after a cancellation", event is not None, event)
+        client.put(
+            f"/courses/{course}",
+            json={"title": "Check course watch renamed", "credits": 3, "level": "beginner"},
+            headers=auth(admin),
+        )
+        event, _ = next_event(second, "course.updated", course)
+        check("course.updated arrives after an edit", event is not None, event)
+
+        first.send('{"type":"ping"}')
+        check("ping gets pong", got_pong(first), "pong")
+
+    section("RT-02: who may connect")
+    check("without a ticket the connection is refused", refused(WS).startswith(("refused", "closed 4401")), refused(WS))
+    check(
+        "with a made-up ticket it is refused",
+        refused(f"{WS}?ticket=made-up").startswith(("refused", "closed 4401")),
+        "made-up",
+    )
+    used = ticket(a["token"])
+    with ws_connect(f"{WS}?ticket={used}", origin=ORIGIN, open_timeout=5):
+        pass
+    result = refused(f"{WS}?ticket={used}")
+    check("a ticket works only once", result.startswith(("refused", "closed 4401")), result)
+    result = refused(f"{WS}?ticket={ticket(a['token'])}", origin=EVIL)
+    check("a foreign Origin is refused (Cross-Site WebSocket Hijacking)", result.startswith("refused"), result)
+    t = client.post("/ws/ticket", headers=auth(a["token"])).json()
+    check(
+        "the ticket is long and random, lives 30 s",
+        len(t.get("ticket", "")) >= 40 and t.get("expiresIn", t.get("expires_in")) == 30,
+        {k: (v if k != "ticket" else f"{len(v)} chars") for k, v in t.items()},
+    )
+
+    section("RT-03: what the client may send")
+    for label, message in (
+        ("a message other than ping closes with 1008", '{"type":"hello"}'),
+        ("a message over 1 KiB closes with 1008", '{"type":"ping","pad":"' + "x" * 1100 + '"}'),
+        ("text that is not JSON closes with 1008", "not json"),
+    ):
+        with ws_open(a["token"]) as conn:
+            conn.send(message)
+            try:
+                conn.recv(timeout=2)
+                code = None
+            except ConnectionClosed as exc:
+                code = exc.rcvd.code if exc.rcvd else None
+            check(label, code == 1008, code)
+    with ExitStack() as stack:
+        for _ in range(5):
+            c = stack.enter_context(ws_open(b["token"]))
+            c.send('{"type":"ping"}')
+            got_pong(c)
+        with ws_open(b["token"]) as sixth:
+            try:
+                sixth.recv(timeout=2)
+                code = None
+            except ConnectionClosed as exc:
+                code = exc.rcvd.code if exc.rcvd else None
+        check("the sixth connection of one user is closed with 4429", code == 4429, code)
+    time.sleep(0.3)
+    with ws_open(b["token"]) as again:
+        again.send('{"type":"ping"}')
+        check("closed connections leave the registry at once", got_pong(again), "pong")
+
+
+def check_extra_features(admin: str, a: dict, b: dict, course: str, lessons: dict) -> None:
+    section("FX-02: extra features (favorites, resume position)")
+    ta, tb = a["token"], b["token"]
+    fav = f"/courses/{course}/favorite"
+    r = client.put(fav, headers=auth(ta))
+    check("a student adds a course to favorites (204)", r.status_code == 204, r.status_code)
+    check("adding again is not an error (204)", client.put(fav, headers=auth(ta)).status_code == 204, "204")
+    mine = [c["id"] for c in client.get("/me/favorites", headers=auth(ta)).json()]
+    check("GET /me/favorites lists it", course in mine, mine[:3])
+    theirs = [c["id"] for c in client.get("/me/favorites", headers=auth(tb)).json()]
+    check("another student does not see it", course not in theirs, theirs[:3])
+    expect("a guest gets 401", client.get("/me/favorites"), 401)
+    expect("admin cannot keep favorites (403)", client.put(fav, headers=auth(admin)), 403)
+    expect(
+        "a missing course gives 404",
+        client.put("/courses/no-such-course/favorite", headers=auth(ta)),
+        404,
+        "course-not-found",
+    )
+    expect(
+        "removing someone else's favorite gives 404", client.delete(fav, headers=auth(tb)), 404, "favorite-not-found"
+    )
+    check("removing it gives 204", client.delete(fav, headers=auth(ta)).status_code == 204, "204")
+
+    pos = f"/lessons/{lessons['paid']}/position"
+    check(
+        "saving a position gives 204",
+        client.put(pos, json={"positionSeconds": 42}, headers=auth(ta)).status_code == 204,
+        "",
+    )
+    r = client.get(f"/lessons/{lessons['paid']}", headers=auth(ta))
+    check(
+        "GET /lessons/{id} returns the student's own position",
+        r.json().get("positionSeconds") == 42,
+        r.json().get("positionSeconds"),
+    )
+    r = client.get(f"/lessons/{lessons['preview']}", headers=auth(tb))
+    check(
+        "another student sees their own position (0)",
+        r.json().get("positionSeconds") == 0,
+        r.json().get("positionSeconds"),
+    )
+    expect("a position past the end gives 422", client.put(pos, json={"positionSeconds": 121}, headers=auth(ta)), 422)
+    expect("a negative position gives 422", client.put(pos, json={"positionSeconds": -1}, headers=auth(ta)), 422)
+    expect("a student without enrollment gets 403", client.put(pos, json={"positionSeconds": 5}, headers=auth(tb)), 403)
+    expect("admin gets 403", client.put(pos, json={"positionSeconds": 5}, headers=auth(admin)), 403)
+
+
+def check_web_stage3(admin: str, course: str, lessons: dict) -> None:
+    section("Frontend: video and ticket Route Handlers (VID-04, RT-02, SEC-07)")
+    url = f"/api/lessons/{lessons['paid']}/video"
+    r = web.get(url)
+    check("the video address without a session gives 401, not a redirect", r.status_code == 401, short(r))
+    r = web.get(url, cookies={"session": admin}, headers={"Range": "bytes=0-9"})
+    check(
+        "with a session the handler passes Range on: 206 and 10 bytes",
+        r.status_code == 206 and r.content == SAMPLE[:10] and r.headers.get("accept-ranges") == "bytes",
+        f"{r.status_code} {len(r.content)} B",
+    )
+    r = web.post("/api/ws-ticket", cookies={"session": admin}, headers={"Origin": EVIL})
+    check("the ticket handler refuses a foreign Origin (403)", r.status_code == 403, short(r))
+    r = web.post("/api/ws-ticket", headers={"Origin": ORIGIN})
+    check("the ticket handler without a session gives 401", r.status_code == 401, short(r))
+    r = web.post("/api/ws-ticket", cookies={"session": admin}, headers={"Origin": ORIGIN})
+    check(
+        "with our Origin and a session it returns a ticket",
+        r.status_code == 200 and "ticket" in r.json(),
+        r.status_code,
+    )
+    r = web.get(f"/courses/{course}/lessons/{lessons['paid']}")
+    check(
+        "a guest on a lesson page is sent to /login?next=",
+        r.status_code in (302, 303, 307) and "/login?next=" in r.headers.get("location", ""),
+        r.headers.get("location"),
+    )
+    r = web.get(f"/courses/{course}/lessons/{lessons['paid']}", cookies={"session": admin})
+    check(
+        "the lesson page has <video controls preload=metadata> with our own address",
+        r.status_code == 200
+        and 'preload="metadata"' in r.text
+        and f'src="/api/lessons/{lessons["paid"]}/video"' in r.text,
+        r.status_code,
+    )
+    r = web.get("/favorites")
+    check("/favorites is closed to a guest", r.status_code in (302, 303, 307), r.headers.get("location"))
+
+
 # ---------------------------------------------------------------- main
 
 
@@ -1259,6 +1647,12 @@ def main() -> int:
             f"/courses/{web_course}/lessons", json={"title": "Web upload", "durationSeconds": 10}, headers=auth(admin)
         )
         check_web_upload(admin, lesson.json()["id"])
+        course, lessons = video_course(admin, a)
+        check_video_delivery(admin, a, b, course, lessons)
+        check_progress(admin, a, b, course, lessons)
+        check_realtime(admin, a, b, course)
+        check_extra_features(admin, a, b, course, lessons)
+        check_web_stage3(admin, course, lessons)
     finally:
         # enrollments made by this run first, then the test courses
         for e in client.get("/enrollments", params={"page_size": 100}, headers=auth(admin)).json() or []:
